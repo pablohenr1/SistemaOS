@@ -21,7 +21,8 @@ const tabelaHist = document.getElementById('tabelaHistorico');
 // Variáveis Globais
 let dadosBrutos = [];
 let dadosResumidos = [];
-let mapaFuncionarios = {}; // Agora guarda nome e valor_hora
+let mapaFuncionarios = {}; 
+let mapaHistoricoOS = {};
 let filtroKPIAtual = 'TODOS';
 
 // --- INICIALIZAÇÃO ---
@@ -38,7 +39,7 @@ window.limparFiltros = function() {
     carregarDashboard();
 }
 
-// --- FILTRO DE KPI (VISUAL) ---
+// --- FILTRO DE KPI (VISUAL COM CSS PURO) ---
 window.filtrarKPI = function(tipo) {
     filtroKPIAtual = tipo;
     resetarEstilosCards();
@@ -48,7 +49,8 @@ window.filtrarKPI = function(tipo) {
     
     const el = document.getElementById(cardId);
     if(el) {
-        el.classList.add('ring-2', 'ring-offset-2', 'bg-gray-50');
+        // Usa a classe .active definida no CSS novo (simula o ring do tailwind)
+        el.classList.add('active');
     }
     
     renderizarTabelaPrincipal();
@@ -57,13 +59,13 @@ window.filtrarKPI = function(tipo) {
 function resetarEstilosCards() {
     ['cardTotal', 'cardAndamento', 'cardPausadas', 'cardFinalizadas'].forEach(id => {
         const el = document.getElementById(id);
-        if (el) el.classList.remove('ring-2', 'ring-offset-2', 'bg-gray-50');
+        if (el) el.classList.remove('active');
     });
 }
 
 // --- CARREGAMENTO DE DADOS ---
 window.carregarDashboard = async function() {
-    if(tabela) tabela.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-gray-500 animate-pulse">📡 Calculando custos...</td></tr>';
+    if(tabela) tabela.innerHTML = '<tr><td colspan="7" class="text-center animate-pulse" style="padding:2rem; color:#6b7280;">📡 Calculando custos...</td></tr>';
     
     try {
         const inicio = dtInicio ? dtInicio.value : new Date().toISOString().split('T')[0];
@@ -71,24 +73,24 @@ window.carregarDashboard = async function() {
         const matricula = inpMatricula ? inpMatricula.value : "";
         const os = inpOS ? inpOS.value : "";
 
-        // 1. Busca Funcionários (Nome e VALOR HORA) 💰
-        const { data: funcs } = await client.from('Funcionarios').select('matricula, nome, valor_hora');
+        // 1. Busca Funcionários
+        const { data: funcs } = await client.from('Funcionarios_Maas').select('matricula, nome, valor_hora');
         mapaFuncionarios = {};
         if(funcs) {
             funcs.forEach(f => {
                 mapaFuncionarios[f.matricula] = {
                     nome: f.nome,
-                    valor: Number(f.valor_hora) || 0 // Se for nulo, assume 0
+                    valor: Number(f.valor_hora) || 0 
                 };
             });
         }
 
-        // 2. Busca Histórico Completo
-        let query = client.from('SistemaOS')
+        // 2. Busca Histórico
+        let query = client.from('SistemaOS_Maas')
             .select('*')
             .gte('created_at', inicio + ' 00:00:00')
             .lte('created_at', fim + ' 23:59:59')
-            .order('created_at', { ascending: false }); // Do mais novo pro mais velho
+            .order('created_at', { ascending: false });
 
         if (matricula) query = query.eq('matricula', matricula);
         if (os) query = query.ilike('os', `%${os}%`);
@@ -98,36 +100,44 @@ window.carregarDashboard = async function() {
 
         dadosBrutos = data || [];
 
-        // 3. Processa e Calcula
-        processarDados(); // Resume para mostrar na tabela
-        calcularKPIs();   // Conta os cards
-        filtrarKPI('TODOS'); // Renderiza
+        // 3. Processa
+        processarDados(); 
+        calcularKPIs();   
+        filtrarKPI('TODOS'); 
 
     } catch (erro) {
         console.error("ERRO:", erro);
-        if(tabela) tabela.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-red-500 font-bold">❌ Erro ao processar dados.</td></tr>';
+        if(tabela) tabela.innerHTML = '<tr><td colspan="7" class="text-center" style="padding:2rem; color:#ef4444; font-weight:bold;">❌ Erro ao processar dados.</td></tr>';
     }
 }
 
-// Resume para mostrar apenas o STATUS ATUAL de cada pessoa
 function processarDados() {
     const mapaUnico = new Map();
+    mapaHistoricoOS = {}; 
+
     dadosBrutos.forEach(item => {
-        const chave = `${item.os}-${item.matricula}`; 
-        if (!mapaUnico.has(chave)) {
-            mapaUnico.set(chave, item); // Pega só o mais recente
+        const chaveIndex = `${item.os}-${item.matricula}`;
+
+        if (!mapaHistoricoOS[chaveIndex]) {
+            mapaHistoricoOS[chaveIndex] = [];
+        }
+        mapaHistoricoOS[chaveIndex].push(item);
+
+        if (!mapaUnico.has(chaveIndex)) {
+            mapaUnico.set(chaveIndex, item); 
         }
     });
+    
     dadosResumidos = Array.from(mapaUnico.values());
 }
 
-// 🧠 CALCULADORA DE TEMPO E DINHEIRO 🧠
-function calcularCustoMO(matricula, os) {
-    // 1. Pega todo o histórico dessa pessoa nessa OS
-    // Ordenamos CRESCENTE (antigo -> novo) para calcular a linha do tempo
-    const historico = dadosBrutos
-        .filter(i => i.matricula == matricula && i.os == os)
-        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+
+function calcularMetricasMO(matricula, os) {
+
+    const chaveIndex = `${os}-${matricula}`;
+    let historico = mapaHistoricoOS[chaveIndex] || [];
+
+    historico.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
 
     let tempoTrabalhadoMs = 0;
     let entrada = null;
@@ -136,29 +146,26 @@ function calcularCustoMO(matricula, os) {
         const st = Number(registro.status_cod);
         const dataReg = new Date(registro.created_at);
 
-        // Se for Início (1) ou Retorno (4), marcamos a hora de entrada
-        if (st === 1 || st === 4) {
+        if (st === 1 || st === 4) { 
             entrada = dataReg;
         }
-        // Se for Pausa (2,3,6) ou Fim (5,7) E tivermos uma entrada aberta
         else if ((st === 2 || st === 3 || st === 5 || st === 6 || st === 7) && entrada) {
-            const diferenca = dataReg - entrada; // Diferença em milissegundos
-            tempoTrabalhadoMs += diferenca;
-            entrada = null; // Fecha o ciclo
+            tempoTrabalhadoMs += (dataReg - entrada);
+            entrada = null; 
         }
     });
 
-    // Se a pessoa estiver TRABALHANDO AGORA (tem entrada sem saída),
-    // podemos somar até o momento atual OU ignorar o tempo aberto.
-    // Por segurança financeira, somamos apenas ciclos FECHADOS.
+    if (entrada) {
+        tempoTrabalhadoMs += (new Date() - entrada);
+    }
 
-    // Converte ms para Horas (ms / 1000 / 60 / 60)
-    const horasTrabalhadas = tempoTrabalhadoMs / (1000 * 60 * 60);
-    
-    // Pega o valor hora do funcionário
+    const horasDecimais = tempoTrabalhadoMs / (1000 * 60 * 60);
     const valorHora = mapaFuncionarios[matricula]?.valor || 0;
 
-    return horasTrabalhadas * valorHora;
+    return {
+        horasDecimais: horasDecimais,
+        custoTotal: horasDecimais * valorHora
+    };
 }
 
 function calcularKPIs() {
@@ -192,10 +199,13 @@ function calcularKPIs() {
     atualizarKPIs(totalOSUnicas, countAndamento, countPausadas, countFinalizadas);
 }
 
+// COPIE DAQUI 👇
 function renderizarTabelaPrincipal() {
+    // Essa linha aqui (o return) só funciona se estiver dentro das chaves { } da função
     if (!tabela) return;
+
     if (!dadosResumidos || dadosResumidos.length === 0) {
-        tabela.innerHTML = '<tr><td colspan="7" class="p-8 text-center text-gray-400 bg-gray-50 rounded-lg">🔍 Nenhum registro encontrado.</td></tr>';
+        tabela.innerHTML = '<tr><td colspan="8" class="text-center" style="padding:2rem; color:#9ca3af;">🔍 Nenhum registro encontrado.</td></tr>';
         return;
     }
 
@@ -222,33 +232,38 @@ function renderizarTabelaPrincipal() {
             const infoFunc = mapaFuncionarios[item.matricula] || { nome: "Desconhecido", valor: 0 };
             const nomeFunc = infoFunc.nome;
 
-            // 💰 CÁLCULO DE CUSTO PARA ESSA LINHA
-            const custoTotal = calcularCustoMO(item.matricula, item.os);
-            const custoFormatado = custoTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+            const metricas = calcularMetricasMO(item.matricula, item.os);
+            const custoFormatado = metricas.custoTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-            let corBadge = "bg-gray-100 text-gray-800";
+            const horasInt = Math.floor(metricas.horasDecimais);
+            const minutosInt = Math.floor((metricas.horasDecimais - horasInt) * 60);
+            const tempoFormatado = `${String(horasInt).padStart(2, '0')}:${String(minutosInt).padStart(2, '0')}`;
+
+            let badgeClass = "badge badge-gray";
             let textoStatus = st;
-            if(st === 1) { corBadge = "bg-blue-100 text-blue-800"; textoStatus = "INÍCIO"; }
-            if(st === 2) { corBadge = "bg-yellow-100 text-yellow-800"; textoStatus = "PEÇAS"; }
-            if(st === 3) { corBadge = "bg-orange-100 text-orange-800"; textoStatus = "INTERVALO"; }
-            if(st === 4) { corBadge = "bg-blue-100 text-blue-800"; textoStatus = "RETORNO"; }
-            if(st === 5) { corBadge = "bg-green-100 text-green-800"; textoStatus = "FINALIZADO"; }
-            if(st === 6) { corBadge = "bg-yellow-100 text-yellow-800"; textoStatus = "PAUSA"; }
-            if(st === 7) { corBadge = "bg-red-100 text-red-800"; textoStatus = "FIM EXP."; }
+            
+            if(st === 1) { badgeClass = "badge badge-blue"; textoStatus = "INÍCIO"; }
+            if(st === 2) { badgeClass = "badge badge-yellow"; textoStatus = "PEÇAS"; }
+            if(st === 3) { badgeClass = "badge badge-orange"; textoStatus = "INTERVALO"; }
+            if(st === 4) { badgeClass = "badge badge-blue"; textoStatus = "RETORNO"; }
+            if(st === 5) { badgeClass = "badge badge-green"; textoStatus = "FINALIZADO"; }
+            if(st === 6) { badgeClass = "badge badge-yellow"; textoStatus = "PAUSA"; }
+            if(st === 7) { badgeClass = "badge badge-red"; textoStatus = "FIM EXP."; }
 
             htmlLinhas += `
-                <tr class="hover:bg-gray-50 transition border-b border-gray-100 group">
-                    <td class="px-6 py-4 font-mono text-xs text-gray-500">${dataFmt} ${hora}</td>
-                    <td class="px-6 py-4 font-bold text-gray-700">${item.matricula}</td>
-                    <td class="px-6 py-4 font-medium text-gray-900">${nomeFunc}</td>
-                    <td class="px-6 py-4 font-mono text-blue-600 font-bold flex items-center gap-2">
+                <tr class="tr-hover group">
+                    <td style="padding:1rem 1.5rem; font-family:monospace; font-size:0.75rem; color:#6b7280;">${dataFmt} ${hora}</td>
+                    <td style="padding:1rem 1.5rem; font-weight:bold; color:#374151;">${item.matricula}</td>
+                    <td style="padding:1rem 1.5rem; font-weight:500; color:#111827;">${nomeFunc}</td>
+                    <td style="padding:1rem 1.5rem; font-family:monospace; color:#2563eb; font-weight:bold; display:flex; align-items:center; gap:0.5rem;">
                         ${item.os}
-                        <button onclick="verHistorico('${item.os}')" class="opacity-0 group-hover:opacity-100 transition bg-blue-50 text-blue-600 hover:bg-blue-100 p-1 rounded border border-blue-200" title="Ver Histórico">📜</button>
+                        <button onclick="verHistorico('${item.os}')" class="btn-icon-hist" title="Ver Histórico">📜</button>
                     </td>
-                    <td class="px-6 py-4 text-gray-600">${item.tarefa}</td>
-                    <td class="px-6 py-4 text-right font-mono font-bold text-gray-700">${custoFormatado}</td>
-                    <td class="px-6 py-4 text-center">
-                        <span class="${corBadge} px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider">${textoStatus}</span>
+                    <td style="padding:1rem 1.5rem; color:#4b5563;">${item.tarefa}</td>
+                    <td style="padding:1rem 1.5rem; text-align:right; font-family:monospace; font-weight:bold; color:#d97706;">${tempoFormatado}</td>
+                    <td style="padding:1rem 1.5rem; text-align:right; font-family:monospace; font-weight:bold; color:#059669;">${custoFormatado}</td>
+                    <td style="padding:1rem 1.5rem; text-align:center;">
+                        <span class="${badgeClass}">${textoStatus}</span>
                     </td>
                 </tr>
             `;
@@ -256,7 +271,7 @@ function renderizarTabelaPrincipal() {
     });
 
     if(!temDado) {
-        tabela.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-gray-400">Nenhum registro com status "${filtroKPIAtual}".</td></tr>`;
+        tabela.innerHTML = `<tr><td colspan="8" class="text-center" style="padding:2rem; color:#9ca3af;">Nenhum registro com status "${filtroKPIAtual}".</td></tr>`;
     } else {
         tabela.innerHTML = htmlLinhas;
     }
@@ -283,51 +298,70 @@ window.verHistorico = function(osAlvo) {
         const info = mapaFuncionarios[item.matricula] || { nome: item.matricula };
         
         let txtStatus = item.status_cod;
-        let cor = "text-gray-600";
-        if(item.status_cod == 1) { txtStatus="INÍCIO"; cor="text-blue-600 font-bold"; }
-        if(item.status_cod == 5) { txtStatus="FINALIZADO"; cor="text-green-600 font-bold"; }
-        if(item.status_cod == 6) { txtStatus="PAUSA"; cor="text-yellow-600 font-bold"; }
+        let cor = "color:#4b5563;";
+        if(item.status_cod == 1) { txtStatus="INÍCIO"; cor="color:#2563eb; font-weight:bold;"; }
+        if(item.status_cod == 5) { txtStatus="FINALIZADO"; cor="color:#16a34a; font-weight:bold;"; }
+        if(item.status_cod == 6) { txtStatus="PAUSA"; cor="color:#ca8a04; font-weight:bold;"; }
         
         if(tabelaHist) {
             tabelaHist.innerHTML += `
-                <tr class="border-b hover:bg-gray-50">
-                    <td class="px-4 py-3 font-mono text-xs text-gray-500">${dh}</td>
-                    <td class="px-4 py-3 font-bold text-gray-700">${info.nome}</td>
-                    <td class="px-4 py-3 text-xs text-gray-600">${item.tarefa}</td>
-                    <td class="px-4 py-3 text-center text-xs ${cor}">${txtStatus} (${item.status_cod})</td>
+                <tr style="border-bottom:1px solid #f3f4f6;">
+                    <td style="padding:0.75rem 1rem; font-family:monospace; font-size:0.75rem; color:#6b7280;">${dh}</td>
+                    <td style="padding:0.75rem 1rem; font-weight:bold; color:#374151;">${info.nome}</td>
+                    <td style="padding:0.75rem 1rem; font-size:0.75rem; color:#4b5563;">${item.tarefa}</td>
+                    <td style="padding:0.75rem 1rem; text-align:center; font-size:0.75rem; ${cor}">${txtStatus} (${item.status_cod})</td>
                 </tr>
             `;
         }
     });
 
-    if(modalHist) modalHist.classList.remove('hidden');
+    if(modalHist) modalHist.classList.add('open');
 }
 
 window.fecharHistorico = function() {
-    if(modalHist) modalHist.classList.add('hidden');
+    if(modalHist) modalHist.classList.remove('open');
 }
 
 // --- EXCEL COM CUSTO ---
+// --- FUNÇÃO DE EXPORTAÇÃO ATUALIZADA ---
 window.exportarExcelDashboard = async function() {
     const btn = document.querySelector('button[onclick="exportarExcelDashboard()"]');
     const txtOriginal = btn.innerHTML;
+    
+    // Feedback visual (UX)
     btn.innerHTML = `⏳ Gerando...`;
     btn.disabled = true;
 
     try {
         if (!dadosResumidos || dadosResumidos.length === 0) {
-            alert("Nada para exportar.");
+            alert("Nada para exportar. Filtre os dados primeiro.");
             return;
         }
-        const tradutorStatus = { 1:"INÍCIO", 2:"PEÇAS", 3:"INTERVALO", 4:"RETORNO", 5:"FINALIZADO", 6:"PAUSA", 7:"FIM EXPEDIENTE" };
+
+        const tradutorStatus = { 
+            1:"INÍCIO", 2:"PEÇAS", 3:"INTERVALO", 
+            4:"RETORNO", 5:"FINALIZADO", 6:"PAUSA", 7:"FIM EXPEDIENTE" 
+        };
         
+        // --- MAP: Transforma a lista de dados brutos em linhas do Excel ---
         const dadosFormatados = dadosResumidos.map(item => {
+            
+            // 1. Tratamento de Data Visual
             const dataObj = new Date(item.created_at);
-            dataObj.setHours(dataObj.getHours() - 3);
+            dataObj.setHours(dataObj.getHours() - 3); // Fuso Brasil
             
             const info = mapaFuncionarios[item.matricula] || { nome: "N/D" };
-            const custo = calcularCustoMO(item.matricula, item.os);
+            
+            // 2. O CÉREBRO: Chamamos a mesma função da tabela!
+            // Isso garante que o Excel bata 100% com a tela.
+            const metricas = calcularMetricasMO(item.matricula, item.os);
 
+            // 3. Formatação do Tempo para Excel (HH:MM)
+            const horasInt = Math.floor(metricas.horasDecimais);
+            const minutosInt = Math.floor((metricas.horasDecimais - horasInt) * 60);
+            const tempoExcel = `${String(horasInt).padStart(2, '0')}:${String(minutosInt).padStart(2, '0')}`;
+
+            // 4. Montagem da Linha do Excel
             return {
                 "Data": dataObj.toLocaleDateString(),
                 "Hora": dataObj.toLocaleTimeString(),
@@ -335,19 +369,25 @@ window.exportarExcelDashboard = async function() {
                 "Colaborador": info.nome,
                 "O.S.": item.os,
                 "Tarefa": item.tarefa,
-                "Custo M.O. (R$)": custo.toFixed(2), // 💰 Coluna nova no Excel
-                "Status": tradutorStatus[item.status_cod] || item.status_cod
+                "Status": tradutorStatus[item.status_cod] || item.status_cod,
+                
+                // Nossas colunas novas:
+                "Tempo Trabalhado": tempoExcel,        // Coluna H
+                "Custo M.O. (R$)": metricas.custoTotal // Coluna I (vai como número puro para permitir soma no Excel)
             };
         });
         
+        // Criação do arquivo (Biblioteca SheetJS)
         const ws = XLSX.utils.json_to_sheet(dadosFormatados);
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, `Custo MO`);
-        XLSX.writeFile(wb, `Relatorio_Custos.xlsx`);
+        XLSX.utils.book_append_sheet(wb, ws, `Relatorio_Producao`);
+        XLSX.writeFile(wb, `Relatorio_Maas_${new Date().toLocaleDateString().replace(/\//g, '-')}.xlsx`);
+
     } catch (erro) {
-        console.error(erro);
-        alert("Erro ao criar o Excel.");
+        console.error("Erro no Excel:", erro);
+        alert("Erro ao criar o Excel. Veja o console (F12).");
     } finally {
+        // Restaura o botão
         btn.innerHTML = txtOriginal;
         btn.disabled = false;
     }
